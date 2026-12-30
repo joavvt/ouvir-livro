@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob: https:; connect-src 'self' data: https://api.elevenlabs.io https://api.anthropic.com; manifest-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' data: https://api.anthropic.com; manifest-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Ouvir livro</title>
 <meta name="robots" content="noindex,nofollow">
@@ -78,21 +78,20 @@
 <dialog id="settings">
   <form method="dialog">
     <h2>Ajustes</h2>
-    <label for="elKey">Chave da ElevenLabs (voz)</label>
-    <input id="elKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button type="button" id="loadVoices" class="btn">Conectar e ver vozes</button>
+    <label for="voice">Voz do narrador</label>
+    <select id="voice"></select>
+    <button type="button" id="preview" class="btn">Ouvir amostra</button>
+    <label for="steps">Qualidade</label>
+    <select id="steps"><option value="8">Melhor</option><option value="5">Mais rápida de preparar</option></select>
     <p id="setMsg" role="status"></p>
-    <div id="voiceBox" hidden>
-      <label for="voice">Voz</label>
-      <select id="voice"></select>
-      <button type="button" id="preview" class="quiet">Ouvir amostra</button>
-      <label for="model">Modelo de voz</label>
-      <select id="model"></select>
-    </div>
-    <label for="anKey">Chave da Anthropic (leitura das fotos, opcional)</label>
-    <input id="anKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <p>Com ela, o Claude lê as fotos e erra bem menos. Sem ela, a leitura é feita de graça no próprio aparelho.</p>
-    <p>As chaves ficam só neste aparelho.</p>
+    <p>A voz é grátis e funciona no próprio aparelho. Na primeira vez, o app baixa 145 MB: use o Wi-Fi.</p>
+    <details>
+      <summary>Leitura de fotos mais precisa (opcional, paga)</summary>
+      <p>As fotos já são lidas de graça no aparelho. Se errar muito, uma chave da Anthropic faz o Claude ler as fotos, com cobrança por página na sua conta.</p>
+      <label for="anKey">Chave da Anthropic</label>
+      <input id="anKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </details>
+    <p>Voz: <a href="https://github.com/supertone-inc/supertonic">Supertonic 3</a>, <a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE">licença OpenRAIL-M</a>.</p>
     <button id="saveSettings" class="btn main" value="ok">Pronto</button>
   </form>
 </dialog>

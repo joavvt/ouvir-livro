@@ -42,17 +42,12 @@ function splitLong(s, max) {
   return out;
 }
 
-export function chunkText(text, max = 2500) {
-  const out = [];
-  let cur = '';
-  for (const par of text.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)) {
-    for (const s of splitLong(par, max)) {
-      if (cur && cur.length + s.length + 2 > max) { out.push(cur); cur = ''; }
-      cur += (cur ? '\n\n' : '') + s;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
+// Pedaços curtos para a voz, com a pausa que vem depois de cada um. `par` é o número do parágrafo.
+export function pieces(text, max = 300) {
+  return text.split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' ').trim()).filter(p => /[\p{L}\p{N}]/u.test(p)).flatMap((p, par) => {
+    const s = splitLong(p, max).filter(x => /[\p{L}\p{N}]/u.test(x));
+    return s.map((t, i) => ({ text: t, par, pause: i === s.length - 1 ? .65 : .25 }));
+  });
 }
 
 const RATES = { 3: [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320], 2: [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160] };

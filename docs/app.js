@@ -1,9 +1,7 @@
-import { joinPages, cleanOcr, chunkText, cleanMp3, clock } from './lib.js';
+import { joinPages, cleanOcr, pieces, cleanMp3, clock } from './lib.js';
 
 const $ = id => document.getElementById(id);
 const audio = $('audio');
-const EL = 'https://api.elevenlabs.io';
-const PARALLEL = 2;
 
 // ---------- guardado só neste aparelho ----------
 const conf = {
@@ -198,72 +196,69 @@ function armed(btn, ask) {                                                     /
   return false;
 }
 
-// ---------- texto → voz ----------
-const sleep = (ms, signal) => new Promise((ok, no) => {
-  const t = setTimeout(ok, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); no(signal.reason); }, { once: true });
-});
-async function eleven(path, opt = {}, key = conf.get('elKey')) {
-  for (let i = 0; ; i++) {
-    const r = await fetch(EL + path, { ...opt, headers: { 'xi-api-key': key, ...(opt.body && { 'content-type': 'application/json' }) } });
-    if (r.ok) return r;
-    const d = (await r.json().catch(() => ({}))).detail, code = d?.status || d?.code || '';
-    if ((r.status === 429 || r.status >= 500) && i < 3) { await sleep(1500 * 2 ** i, opt.signal); continue; }
-    const why = d?.message || (typeof d === 'string' ? d : '');
-    if (/quota/.test(code)) throw new Error('Seus créditos da ElevenLabs não bastam para este texto. O que já foi narrado fica guardado para continuar depois.');
-    if (r.status === 401) throw new Error('A ElevenLabs não aceitou a chave ou falta uma permissão nela. ' + why);
-    if (r.status === 429) throw new Error('A ElevenLabs está ocupada agora. Tente de novo em um minuto.');
-    throw new Error(`A ElevenLabs respondeu com erro ${r.status}. ${why}`);
+// ---------- texto → voz, no próprio aparelho ----------
+let worker = null, seq = 0, onLoad = null;
+const waiting = new Map();
+function stopVoice(err) { worker?.terminate(); worker = null; for (const w of waiting.values()) w.no(err); waiting.clear(); }
+function speak(job) {
+  if (!worker) {
+    worker = new Worker('./voice-worker.js', { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      if (data.load !== undefined) return onLoad?.(data);
+      const w = waiting.get(data.id); waiting.delete(data.id);
+      data.error ? w?.no(new Error('A narração falhou: ' + data.error)) : w?.ok(data.mp3);
+    };
+    worker.onerror = () => stopVoice(new Error('A voz não abriu neste aparelho. Feche outros apps e tente de novo.'));
   }
+  return new Promise((ok, no) => { const id = ++seq; waiting.set(id, { ok, no }); worker.postMessage({ ...job, id }); });
 }
 $('narrate').onclick = async () => {
   const text = $('text').value.trim();
-  if (!conf.get('elKey') || !conf.get('voice')) { openSettings('Conecte a ElevenLabs e escolha uma voz para narrar.'); return; }
   clearTimeout(typing); await save('draft', text);
-  const voice = conf.get('voice'), model = conf.get('model') || 'eleven_v4';
-  const limit = Number(conf.get('modelMax')) || 5000;
-  const chunks = chunkText(text, Math.min(2500, limit));
-  // Trechos prontos ficam guardados: se algo falhar, a nova tentativa não cobra de novo.
+  const voice = Number(conf.get('voice') || 5), steps = Number(conf.get('steps') || 8);
+  const list = pieces(text);
+  if (!list.length) { say('Não há texto para narrar.'); return; }
+  // Trechos prontos ficam guardados: se algo interromper, continua de onde parou.
   const old = await load('parts') || {};
-  const id = c => `${voice}|${model}|${c}`;
-  const parts = Object.fromEntries(chunks.filter(c => old[id(c)]).map(c => [id(c), old[id(c)]]));
-  const purge = await load('purge') || { since: Math.floor(Date.now() / 1000) - 120, texts: [] };
-  purge.texts = [...new Set([...purge.texts, ...chunks])];
-  await save('purge', purge);
+  const id = p => `${voice}|${steps}|${p.pause}|${p.text}`;
+  const parts = Object.fromEntries(list.filter(p => old[id(p)]).map(p => [id(p), old[id(p)]]));
   try {
-    await busy('Preparando a narração', 'Trecho', async (signal, step) => {
-      let done = 0; step(0, chunks.length);
-      await pool(chunks, PARALLEL, async c => {
-        if (!parts[id(c)]) {
-          const r = await eleven(`/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`,
-            { method: 'POST', signal, body: JSON.stringify({ text: c, model_id: model, ...(model !== 'eleven_multilingual_v2' && { language_code: 'pt' }) }) });
-          const { bytes, secs } = cleanMp3(await r.arrayBuffer());
-          parts[id(c)] = { bytes, secs };
-          await save('parts', parts);
+    await busy('Preparando a narração', 'Deixe o app aberto e a tela ligada.', async signal => {
+      signal.addEventListener('abort', () => stopVoice(signal.reason), { once: true });
+      onLoad = d => { $('bar').value = d.load; $('busyNote').textContent = d.first ? `Baixando a voz, só desta vez: ${Math.floor(d.load * 100)}% de 145 MB.` : 'Abrindo a voz.'; };
+      const size = list.reduce((n, p) => n + p.text.length, 0);
+      let done = 0, fresh = 0, t0 = 0, kept = Date.now();
+      for (const p of list) {
+        signal.throwIfAborted();
+        if (!parts[id(p)]) {
+          const began = Date.now();
+          parts[id(p)] = cleanMp3(await speak({ text: p.text, pause: p.pause, voice, steps }));
+          if (t0) fresh += p.text.length; else t0 = Date.now();                // o primeiro inclui abrir a voz, não entra na conta
+          if (Date.now() - kept > 15000 || began === kept) { await save('parts', parts); kept = Date.now(); }
         }
-        step(++done, chunks.length);
-      });
+        done += p.text.length; $('bar').value = done / size;
+        const left = fresh ? (Date.now() - t0) / fresh * (size - done) / 60000 : 0;
+        $('busyNote').textContent = 'Deixe o app aberto e a tela ligada.' + (fresh ? left < 1 ? ' Falta menos de 1 min.' : ` Faltam cerca de ${Math.ceil(left)} min.` : '');
+      }
     });
-    const list = chunks.map(c => parts[id(c)]);
-    const rec = { blob: new Blob(list.map(p => p.bytes), { type: 'audio/mpeg' }), chunks, secs: list.map(p => p.secs), pos: 0 };
+    const made = list.map(p => parts[id(p)]), pars = [];
+    list.forEach((p, i) => { const q = pars[p.par] ??= { text: '', secs: 0 }; q.text += (q.text && ' ') + p.text; q.secs += made[i].secs; });
+    const rec = { blob: new Blob(made.map(p => p.bytes), { type: 'audio/mpeg' }), pars, pos: 0 };
     await save('audio', rec);
     await drop('parts').catch(() => {}); await drop('draft').catch(() => {});
     $('text').value = '';
     open(rec);
-  } catch (e) { fail(e, 'review'); }
+  } catch (e) { await save('parts', parts); fail(e, 'review'); }
+  finally { onLoad = null; stopVoice(new Error('fim')); }                       // devolve a memória ao iPhone
 };
 
 // ---------- escuta ----------
 let cur = null, marks = [], src = '';
 function open(rec) {
   cur = rec; marks = [];
-  let t = 0; const nodes = [];
-  rec.chunks.forEach((c, i) => {
-    const pars = c.split('\n\n');
-    for (const p of pars) {                                                    // início de cada parágrafo, estimado pelo tamanho
-      const el = document.createElement('p'); el.textContent = p; nodes.push(el);
-      marks.push({ at: t, el }); t += rec.secs[i] * p.length / pars.reduce((a, x) => a + x.length, 0);
-    }
+  let t = 0; const nodes = rec.pars.map(p => {
+    const el = document.createElement('p'); el.textContent = p.text;
+    marks.push({ at: t, el }); t += p.secs; return el;
   });
   $('script').replaceChildren(...nodes);
   if (src) URL.revokeObjectURL(src);
@@ -271,10 +266,10 @@ function open(rec) {
   audio.addEventListener('loadedmetadata', () => { if (rec.pos) audio.currentTime = rec.pos; tick(); }, { once: true });
   audio.load(); setRate(Number(conf.get('rate')) || 1);
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
-    title: rec.chunks[0].slice(0, 60), artist: 'Ouvir livro', artwork: [{ src: new URL('./icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }] });
+    title: rec.pars[0].text.slice(0, 60), artist: 'Ouvir livro', artwork: [{ src: new URL('./icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }] });
   say(''); show('listen'); tick();
 }
-const total = () => Number.isFinite(audio.duration) ? audio.duration : cur.secs.reduce((a, b) => a + b, 0);
+const total = () => Number.isFinite(audio.duration) ? audio.duration : cur.pars.reduce((a, p) => a + p.secs, 0);
 function tick() {
   if (!cur) return;
   const d = total(), t = audio.currentTime;
@@ -315,101 +310,37 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && cur
 
 // ---------- apagar ----------
 $('wipe').onclick = () => { if (armed($('wipe'), 'Toque de novo para apagar')) finish('Texto e áudio apagados deste aparelho.'); };
-async function forget() {
-  await Promise.all(['draft', 'parts', 'audio'].map(drop));
-  return purgeRemote();
-}
+const forget = () => Promise.all(['draft', 'parts', 'audio'].map(drop));
 async function finish(done) {
   cur = null; audio.pause(); audio.removeAttribute('src'); audio.load();
   if (src) { URL.revokeObjectURL(src); src = ''; }
   $('script').replaceChildren(); marks = [];
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
   show('capture');
-  let remote;
-  try { remote = await forget(); } catch { say('Não consegui apagar o áudio deste aparelho. Feche e abra o app e toque em “Apagar agora”.'); return; }
-  say(done + (remote ? '' : ' Ainda falta apagar a cópia no histórico da ElevenLabs. Tento de novo quando você abrir o app.'));
+  try { await forget(); } catch { say('Não consegui apagar o áudio deste aparelho. Feche e abra o app e toque em “Apagar agora”.'); return; }
+  say(done);
 }
-// Apaga do histórico da ElevenLabs apenas os trechos criados por este app.
-async function purgeRemote() {
-  const p = await load('purge');
-  if (!p) return true;
-  try {
-    const mine = new Set(p.texts); let after = '', more = true;
-    const ids = [];
-    while (more) {
-      const h = await (await eleven(`/v1/history?page_size=100&date_after_unix=${p.since}` + (after && `&start_after_history_item_id=${encodeURIComponent(after)}`))).json();
-      ids.push(...h.history.filter(x => mine.has(x.text)).map(x => x.history_item_id));
-      after = h.last_history_item_id; more = h.has_more && !!after;
-    }
-    for (const id of ids) await eleven(`/v1/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    await drop('purge'); return true;
-  } catch (e) { console.warn('histórico', e); return false; }
-}
-
 // ---------- ajustes ----------
-let voices = [], models = [];
 const sample = new Audio();
-function openSettings(why = '') {
-  $('elKey').value = conf.get('elKey'); $('anKey').value = conf.get('anKey');
-  $('setMsg').textContent = why;
-  if (!$('settings').open) $('settings').showModal();
-  if (conf.get('elKey') && !voices.length) loadVoices();
-}
-$('openSettings').onclick = () => openSettings();
-const isPt = v => /^(pt|portug)/i.test(v.labels?.language || '') || (v.verified_languages || []).some(l => /^pt/i.test(l.language));
-async function loadVoices() {
-  const key = $('elKey').value.trim();
-  if (!key) { $('setMsg').textContent = 'Cole a chave primeiro.'; return; }
-  $('setMsg').textContent = 'Conectando…'; $('loadVoices').disabled = true;
-  try {
-    const all = []; let token = '';
-    do {
-      const r = await (await eleven('/v2/voices?page_size=100' + (token && `&next_page_token=${encodeURIComponent(token)}`), {}, key)).json();
-      all.push(...r.voices); token = r.has_more ? r.next_page_token : '';
-    } while (token);
-    const m = await (await eleven('/v1/models', {}, key)).json();
-    voices = [...new Map(all.map(v => [v.voice_id, v])).values()].sort((a, b) => isPt(b) - isPt(a) || a.name.localeCompare(b.name));
-    models = m.filter(x => x.can_do_text_to_speech && (x.languages || []).some(l => /^pt/i.test(l.language_id)));
-    if (!voices.length || !models.length) throw new Error('A conta não tem nenhuma voz disponível para português.');
-    conf.set('elKey', key);
-    const pick = (sel, list, val, text, want) => {
-      sel.replaceChildren(...list.map(x => new Option(text(x), val(x))));
-      if (list.some(x => val(x) === want)) sel.value = want;
-    };
-    pick($('voice'), voices, v => v.voice_id, v => v.name + (isPt(v) ? ' (português)' : ''), conf.get('voice'));
-    const best = ['eleven_v4', 'eleven_v3', 'eleven_multilingual_v2'].find(i => models.some(x => x.model_id === i));
-    pick($('model'), models, x => x.model_id, x => x.name || x.model_id, conf.get('model') || best);
-    keepVoice(); $('voiceBox').hidden = false;
-    $('setMsg').textContent = voices.some(isPt) ? 'Conectado.' :
-      'Conectado, mas nenhuma voz sua é de português. Adicione um narrador brasileiro na Voice Library da ElevenLabs e toque em Conectar de novo.';
-  } catch (e) { $('setMsg').textContent = e instanceof TypeError ? 'Sem conexão com a ElevenLabs. Confira a internet.' : e.message; }
-  finally { $('loadVoices').disabled = false; }
-}
-function keepVoice() {
-  conf.set('voice', $('voice').value); conf.set('model', $('model').value);
-  conf.set('modelMax', String(models.find(m => m.model_id === $('model').value)?.maximum_text_length_per_request || ''));
-}
-$('loadVoices').onclick = loadVoices;
-$('voice').onchange = $('model').onchange = () => { sample.pause(); keepVoice(); };
-$('preview').onclick = () => {
-  const v = voices.find(x => x.voice_id === $('voice').value);
-  const u = (v?.verified_languages || []).find(l => /^pt/i.test(l.language) && l.preview_url)?.preview_url || v?.preview_url;
-  if (!u) { $('setMsg').textContent = 'Esta voz não tem amostra.'; return; }
-  audio.pause(); sample.src = u; sample.play().catch(() => { $('setMsg').textContent = 'Não consegui tocar a amostra.'; });
-};
-$('settings').onclose = () => {
-  sample.pause(); conf.set('anKey', $('anKey').value.trim());
-  const k = $('elKey').value.trim();
-  if (!k) { ['elKey', 'voice', 'model', 'modelMax'].forEach(x => conf.set(x, '')); voices = []; $('voiceBox').hidden = true; }
-  else if (k !== conf.get('elKey')) say('A nova chave da ElevenLabs não foi testada. Abra Ajustes e toque em “Conectar e ver vozes”.');
-};
+$('voice').append(...Array.from({ length: 10 }, (_, i) => new Option(`Voz ${i < 5 ? 'feminina' : 'masculina'} ${i % 5 + 1}`, i)));
+$('voice').value = conf.get('voice') || '5';
+$('steps').value = conf.get('steps') || '8';
+$('voice').onchange = () => { sample.pause(); conf.set('voice', $('voice').value); };
+$('steps').onchange = () => conf.set('steps', $('steps').value);
+$('preview').onclick = () => { audio.pause(); sample.src = `./amostras/${$('voice').value}.mp3`; sample.play().catch(e => { if (e.name !== 'AbortError') $('setMsg').textContent = 'Não consegui tocar a amostra.'; }); };
+$('openSettings').onclick = () => { $('anKey').value = conf.get('anKey'); $('setMsg').textContent = ''; $('settings').showModal(); };
+$('settings').onclose = () => { sample.pause(); conf.set('anKey', $('anKey').value.trim()); };
 
 // ---------- início ----------
 navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+  // Na primeira visita, recarrega uma vez para o sw.js liberar os vários núcleos.
+  if (crossOriginIsolated || sessionStorage.getItem('ouvir-livro:recarregou')) return;
+  sessionStorage.setItem('ouvir-livro:recarregou', '1');
+  if (!$('capture').hidden && !pages.length && !$('settings').open) location.reload();
+}).catch(() => {});
 {
-  const [rec, draft, purge] = await Promise.all([load('audio'), load('draft'), load('purge')]);
+  const [rec, draft] = await Promise.all([load('audio'), load('draft')]);
   if (rec) open(rec);
   else if (draft) review(draft);
-  else if (purge) purgeRemote();
 }
