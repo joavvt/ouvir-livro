@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob: https:; connect-src 'self' data: https://api.elevenlabs.io https://api.anthropic.com; manifest-src 'self'; base-uri 'none'; form-action 'self'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ouvir livro</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0d4148">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ouvir livro">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" href="./icon-192.png">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <h1>Ouvir livro</h1>
+  <button id="openSettings" class="quiet">Ajustes</button>
+</header>
+
+<main>
+  <p id="msg" role="status" hidden></p>
+
+  <section id="capture">
+    <div id="book" aria-hidden="true"><i></i><i></i></div>
+    <div id="intro">
+      <h2>O que vamos ouvir hoje?</h2>
+      <p>Fotografe as páginas na ordem, com boa luz e a folha inteira na foto.</p>
+    </div>
+    <ol id="pages"></ol>
+    <label class="btn" id="addLabel">Adicionar páginas
+      <input id="files" type="file" accept="image/*" multiple>
+    </label>
+    <button id="read" class="btn main" hidden>Ler as páginas</button>
+    <button id="paste" class="quiet">Colar um texto</button>
+  </section>
+
+  <section id="review" hidden>
+    <h2>Confira o texto</h2>
+    <p>Corrija o que quiser antes de narrar. A voz lê exatamente o que está aqui.</p>
+    <textarea id="text" aria-label="Texto para narrar" spellcheck="false"></textarea>
+    <p id="cost"></p>
+    <button id="narrate" class="btn main">Narrar</button>
+    <button id="back" class="quiet">Descartar</button>
+  </section>
+
+  <section id="listen" hidden>
+    <div id="script" tabindex="0" aria-label="Texto da narração"></div>
+    <div id="player">
+      <input id="seek" type="range" min="0" value="0" step="1" aria-label="Posição">
+      <div class="times"><span id="now">0:00</span><span id="left">0:00</span></div>
+      <div class="keys">
+        <button id="rew" aria-label="Voltar 15 segundos">−15</button>
+        <button id="play" aria-label="Tocar"><svg viewBox="0 0 24 24"><path id="playIcon" d="M7 4l13 8-13 8z"/></svg></button>
+        <button id="fwd" aria-label="Avançar 15 segundos">+15</button>
+      </div>
+      <div class="foot">
+        <button id="rate" class="quiet" aria-label="Velocidade">1×</button>
+        <button id="wipe" class="quiet">Apagar agora</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="busy" hidden>
+    <h2 id="busyTitle"></h2>
+    <progress id="bar" max="1" value="0"></progress>
+    <p id="busyNote"></p>
+    <button id="cancel" class="quiet">Cancelar</button>
+  </section>
+</main>
+
+<audio id="audio" preload="auto"></audio>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Ajustes</h2>
+    <label for="elKey">Chave da ElevenLabs (voz)</label>
+    <input id="elKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button type="button" id="loadVoices" class="btn">Conectar e ver vozes</button>
+    <p id="setMsg" role="status"></p>
+    <div id="voiceBox" hidden>
+      <label for="voice">Voz</label>
+      <select id="voice"></select>
+      <button type="button" id="preview" class="quiet">Ouvir amostra</button>
+      <label for="model">Modelo de voz</label>
+      <select id="model"></select>
+    </div>
+    <label for="anKey">Chave da Anthropic (leitura das fotos, opcional)</label>
+    <input id="anKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p>Com ela, o Claude lê as fotos e erra bem menos. Sem ela, a leitura é feita de graça no próprio aparelho.</p>
+    <p>As chaves ficam só neste aparelho.</p>
+    <button id="saveSettings" class="btn main" value="ok">Pronto</button>
+  </form>
+</dialog>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
