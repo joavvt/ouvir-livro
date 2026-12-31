@@ -27,7 +27,7 @@ const srv = http.createServer((q, r) => { let p = q.url.split('?')[0]; if (!p.st
   await pg.screenshot({ path: shots + '/3-texto.png' });
   // ajustes
   await pg.click('#openSettings'); await pg.selectOption('#voice', '6'); await pg.click('#preview'); await pg.waitForTimeout(400); assert.equal(await pg.textContent('#setMsg'), '');
-  await pg.selectOption('#steps', '5'); await pg.screenshot({ path: shots + '/4-ajustes.png' }); await pg.click('#saveSettings');
+  await pg.screenshot({ path: shots + '/4-ajustes.png' }); await pg.click('#saveSettings');
   assert.equal(await pg.evaluate(() => crossOriginIsolated), true, 'vários núcleos');
   assert.deepEqual(outside, [], 'nada saiu do aparelho');
   await pg.click('#back'); await pg.click('#back');

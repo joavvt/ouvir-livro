@@ -2,7 +2,7 @@
 
 Fotos de páginas → texto → narração em português. App pessoal, grátis, sem servidor próprio e sem conta.
 
-- **Voz:** Supertonic 3, no próprio aparelho. Baixa 170 MB na primeira narração. O modo turbo (WebGPU) baixa mais 128 MB.
+- **Voz:** Supertonic 3, no próprio aparelho. Baixa 172 MB na primeira narração.
 - **Leitura das fotos:** Tesseract, no próprio aparelho. Opcional e paga: Claude, com chave da Anthropic.
 - **No iPhone:** abra o endereço no Safari, Compartilhar, Adicionar à Tela de Início.
 - **Dados:** até 5 partes (texto e áudio) ficam guardadas no aparelho, até serem apagadas no app.

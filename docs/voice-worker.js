@@ -1,15 +1,17 @@
 // Narração no próprio aparelho com a Supertonic 3. O texto não sai daqui.
 import { Mp3Encoder } from './vendor/lame.js';
 
-// Turbo: usa a placa gráfica (WebGPU) com o modelo fp16. Normal: processador, com o vetor em int8.
-const GPU = self.name === 'gpu';
-let ort;                                                                       // carrega em setup(): um await aqui perderia a primeira mensagem
+// PASSOS: em C a rede compara "com texto" e "sem texto"; em R só "com texto", pela metade do custo e sem perda medida.
+const PASSOS = 'CCCR';
+import * as ort from './vendor/ort.wasm.min.mjs';
 const SR = 44100, HOP = 512 * 6, DIM = 144;
 const CACHE = 'ouvir-livro-voz-1';
 const FILES = { 'unicode_indexer.bin': 262144, 'voice.bin': 517168, 'duration_predictor.int8.onnx': 3700147, 'text_encoder.int8.onnx': 36416150, 'vocoder.fp16.onnx': 50747682,
-  'vector_estimator.int8.onnx': 78400833, 'vector_estimator.fp16.0.bin': 64186884, 'vector_estimator.fp16.1.bin': 64186885 };
-const VEC = GPU ? ['vector_estimator.fp16.0.bin', 'vector_estimator.fp16.1.bin'] : ['vector_estimator.int8.onnx'];
-const NEED = ['unicode_indexer.bin', 'voice.bin', 'duration_predictor.int8.onnx', 'text_encoder.int8.onnx', 'vocoder.fp16.onnx', ...VEC];
+  'vector_estimator.q8.onnx': 80589102 };
+ort.env.logLevel = 'error';
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;   // vários núcleos: ver sw.js
+ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href;
+
 let ready = null, got = 0, todo = 0;
 const at = name => new URL('./voz/' + name, import.meta.url).href;
 const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -37,23 +39,16 @@ async function file(name, out = new Uint8Array(FILES[name])) {
   return out;
 }
 async function setup() {
-  ort = await import(GPU ? './vendor/ort.webgpu.min.mjs' : './vendor/ort.wasm.min.mjs');
-  ort.env.logLevel = 'error';
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;   // vários núcleos: ver sw.js
-  ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href;
   const cache = await caches.open(CACHE).catch(() => null), have = new Set((await cache?.keys() || []).map(r => r.url));
   for (const u of have) if (!Object.keys(FILES).some(n => at(n) === u)) await cache.delete(u);   // peças de versões antigas
-  got = 0; todo = NEED.filter(n => !have.has(at(n))).reduce((a, n) => a + FILES[n], 0);
+  got = 0; todo = Object.keys(FILES).filter(n => !have.has(at(n))).reduce((a, n) => a + FILES[n], 0);
   postMessage({ load: 0 });
-  const model = (data, ep) => ort.InferenceSession.create(data, { executionProviders: [ep] }), heavy = GPU ? 'webgpu' : 'wasm';
-  const vector = async () => {
-    const all = new Uint8Array(VEC.reduce((a, n) => a + FILES[n], 0)); let o = 0;
-    for (const n of VEC) { await file(n, all.subarray(o, o + FILES[n])); o += FILES[n]; }
-    return all;
-  };
+  const model = async n => ort.InferenceSession.create(await file(n), { executionProviders: ['wasm'] });
   const idx = new Int32Array((await file('unicode_indexer.bin')).buffer), voices = new Float32Array((await file('voice.bin')).buffer, 48);
-  return { idx, voices, dp: await model(await file('duration_predictor.int8.onnx'), 'wasm'), enc: await model(await file('text_encoder.int8.onnx'), 'wasm'),
-    voc: await model(await file('vocoder.fp16.onnx'), heavy), vec: await model(await vector(), heavy) };
+  const m = { idx, voices, dp: await model('duration_predictor.int8.onnx'), enc: await model('text_encoder.int8.onnx'),
+    voc: await model('vocoder.fp16.onnx'), vec: await model('vector_estimator.q8.onnx') };
+  postMessage({ open: true });
+  return m;
 }
 const T = (d, dims) => new ort.Tensor(d instanceof BigInt64Array ? 'int64' : 'float32', d, dims);
 const ones = n => new Float32Array(n).fill(1);
@@ -64,8 +59,9 @@ function encode(text, idx) {
   if (!/[.!?;:,'")\]}…]$/.test(t)) t += '.';
   return [...`<pt>${t}</pt>`].map(c => idx[c.codePointAt(0)] ?? -1).filter(i => i >= 0);
 }
-async function speak({ text, voice, steps, pause: gap }) {
-  const m = await (ready ??= setup().catch(e => { ready = null; throw e; }));
+const open = () => ready ??= setup().catch(e => { ready = null; throw e; });
+async function speak({ text, voice, pause: gap }) {
+  const m = await open();
   const ids = encode(text, m.idx), n = ids.length, tmask = T(ones(n), [1, 1, n]);
   const text_ids = T(BigInt64Array.from(ids, BigInt), [1, n]);
   const ttl = T(m.voices.slice(voice * 12800, (voice + 1) * 12800), [1, 50, 256]);
@@ -74,8 +70,14 @@ async function speak({ text, voice, steps, pause: gap }) {
   const { text_emb } = await m.enc.run({ text_ids, style_ttl: ttl, text_mask: tmask });
   const samples = Math.floor(secs * SR), len = Math.ceil(samples / HOP), mask = T(ones(len), [1, 1, len]);
   let x = Float32Array.from({ length: DIM * len }, () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()));
-  for (let s = 0; s < steps; s++) x = (await m.vec.run({ noisy_latent: T(x, [1, DIM, len]), text_emb, style_ttl: ttl, latent_mask: mask,
-    text_mask: tmask, current_step: T(new Float32Array([s]), [1]), total_step: T(new Float32Array([steps]), [1]) })).denoised_latent.data;
+  const N = PASSOS.length, vel = '/vector_estimator/vector_field/proj_out/Mul_output_0';
+  for (let s = 0; s < N; s++) {
+    const two = PASSOS[s] === 'C', v = (await m.vec.run({ noisy_latent: T(x, [1, DIM, len]), text_emb, style_ttl: ttl, latent_mask: mask, text_mask: tmask,
+      current_step: T(new Float32Array([s]), [1]), total_step: T(new Float32Array([N]), [1]), lotes: T(BigInt64Array.of(two ? 2n : 1n), [1]) }))[vel].data;
+    const next = new Float32Array(x.length);
+    for (let i = 0; i < x.length; i++) next[i] = x[i] + (two ? 4 * v[i] - 3 * v[i + x.length] : v[i]) / N;
+    x = next;
+  }
   const wav = (await m.voc.run({ latent: T(x, [1, DIM, len]) })).wav_tts.data;
   // Volume igual entre os trechos, sem estourar.
   let peak = 0, sum = 0, loud = 0;
@@ -90,7 +92,7 @@ async function speak({ text, voice, steps, pause: gap }) {
   return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
 let chain = Promise.resolve();
-onmessage = ({ data }) => { chain = chain.then(async () => {
-  try { const b = await speak(data); postMessage({ id: data.id, mp3: b.buffer, how: GPU ? 'turbo' : `${ort.env.wasm.numThreads} núcleo(s)` }, [b.buffer]); }
+onmessage = ({ data }) => { if (data.warm) return void open().catch(() => {}); chain = chain.then(async () => {
+  try { const b = await speak(data); postMessage({ id: data.id, mp3: b.buffer, how: `${ort.env.wasm.numThreads} núcleo(s)` }, [b.buffer]); }
   catch (e) { postMessage({ id: data.id, error: e?.message || String(e) }); }
 }); };
