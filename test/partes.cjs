@@ -1,7 +1,7 @@
 const { chromium, devices } = require('playwright'); const http = require('http'), fs = require('fs'), path = require('path'), assert = require('assert');
 const root = path.join(__dirname, '../docs'), shots = process.env.SHOTS || '/tmp';
 const types = { html:'text/html', js:'text/javascript', mjs:'text/javascript', wasm:'application/wasm', mp3:'audio/mpeg', css:'text/css', png:'image/png', webmanifest:'application/manifest+json', gz:'application/gzip' };
-const srv = http.createServer((q, r) => { let p = q.url.split('?')[0]; if (!p.startsWith('/ouvir-livro/')) { r.writeHead(404); return r.end(); } p = p.slice(12); if (p === '/') p = '/index.html'; const f = path.join(root, p);
+let fails = 2; const srv = http.createServer((q, r) => { if (q.url.includes('vocoder') && fails-- > 0) { r.writeHead(503); return r.end(); } let p = q.url.split('?')[0]; if (!p.startsWith('/ouvir-livro/')) { r.writeHead(404); return r.end(); } p = p.slice(12); if (p === '/') p = '/index.html'; const f = path.join(root, p);
   if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
   r.writeHead(200, { 'content-type': types[f.split('.').pop()] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); });
 (async () => {
@@ -45,9 +45,16 @@ const srv = http.createServer((q, r) => { let p = q.url.split('?')[0]; if (!p.st
   // cancelar devolve o texto
   await pg.click('#narrate'); await pg.waitForSelector('#busy:not([hidden])'); await pg.click('#cancel'); await pg.waitForSelector('#review:not([hidden])'); assert.equal(await pg.inputValue('#text'), 'Um texto novo.');
   await pg.click('#back'); await pg.click('#back'); await pg.waitForSelector('#capture:not([hidden])'); assert.equal(await pg.locator('#recs li').count(), 4);
+  // reabrir uma parte que nem começou não apaga outro texto em andamento
+  await db('readwrite', s => { s.put({ id: 'z', src: 'Oi, tudo bem?', list: [{ text: 'Oi, tudo bem?', par: 0, pause: 0 }], voice: 5, steps: 5, secs: [], pos: 0 }, 'p:z'); s.put('Rascunho importante.', 'draft'); });
+  await pg.reload(); await pg.waitForSelector('#capture:not([hidden])'); await pg.locator('.part').last().click(); await pg.waitForSelector('#listen:not([hidden])', { timeout: 30000 });
+  await pg.selectOption('#rate', '1.4'); assert.equal(await pg.evaluate(() => document.querySelector('#audio').playbackRate), 1.4); await shot('b6-velocidade');
+  await pg.click('#shelfBtn'); await pg.click('#resume'); assert.equal(await pg.inputValue('#text'), 'Rascunho importante.'); await pg.click('#back'); await pg.click('#back');
+  await pg.locator('#recs li').last().locator('.quiet').click(); await pg.locator('#recs li').last().locator('.quiet').click(); await pg.waitForFunction(() => document.querySelectorAll('#recs li').length === 4);
   // áudio da versão anterior é aproveitado
   await db('readwrite', s => { s.put({ blob: new Blob([new Uint8Array(20)], { type: 'audio/mpeg' }), pars: [{ text: 'Áudio antigo.', secs: 3 }, { text: 'Fim.', secs: 1 }], pos: 0 }, 'audio'); });
   await pg.reload(); await pg.waitForFunction(() => document.querySelectorAll('#recs li').length === 5); assert(!(await db('readonly', s => s.getAllKeys())).includes('audio'));
-  assert.deepEqual(outside, [], 'nada saiu do aparelho'); assert.equal(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await pg.click('#openSettings'); log(await pg.textContent('#setMsg')); log('erros de console:', errs); await b.close(); srv.close(); console.log('OK');
+  assert(fails < 0, 'tentou de novo'); assert.deepEqual(outside, [], 'nada saiu do aparelho'); assert.equal(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await pg.evaluate(() => { localStorage.setItem('ouvir-livro:turbo', '1'); localStorage.setItem('ouvir-livro:abrindo', 'gpu'); }); await pg.reload(); await pg.waitForFunction(() => /turbo/.test(document.querySelector('#msg').textContent)); assert.equal(await pg.evaluate(() => localStorage.getItem('ouvir-livro:turbo')), null);
+  await pg.click('#openSettings'); log(await pg.textContent('#setMsg')); log('erros de console:', errs.filter(e => !/503/.test(e))); await b.close(); srv.close(); console.log('OK');
 })().catch(e => { console.error('FALHOU', e); process.exit(1); });

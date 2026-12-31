@@ -1,4 +1,4 @@
-import { joinPages, cleanOcr, cleanPaste, pieces, cleanMp3, clock } from './lib.js';
+import { joinPages, cleanOcr, cleanPaste, pieces, speakable, cleanMp3, clock } from './lib.js';
 
 const $ = id => document.getElementById(id);
 const audio = $('audio');
@@ -41,7 +41,7 @@ async function busy(title, note, job) {
   abort = new AbortController();
   try { wake = await navigator.wakeLock?.request('screen'); } catch {}
   try { return await job(abort.signal, (d, t) => { $('bar').value = d / t; $('busyNote').textContent = `${note} ${d} de ${t}`; }); }
-  finally { wake?.release().catch(() => {}); wake = null; abort = null; }
+  finally { wake?.release().catch(() => {}); wake = null; abort = null; awake(); }
 }
 $('cancel').onclick = () => abort?.abort();
 
@@ -208,12 +208,15 @@ function armed(btn, ask) {                                                     /
 // ---------- texto → voz, no próprio aparelho ----------
 let worker = null, seq = 0, onLoad = null;
 const waiting = new Map();
-function stopVoice(err) { worker?.terminate(); worker = null; for (const w of waiting.values()) w.no(err); waiting.clear(); }
+function stopVoice(err) { conf.set('abrindo', ''); worker?.terminate(); worker = null; for (const w of waiting.values()) w.no(err); waiting.clear(); }
 function speak(job) {
   if (!worker) {
-    worker = new Worker('./voice-worker.js', { type: 'module' });
+    const gpu = conf.get('turbo') === '1';
+    conf.set('abrindo', gpu ? 'gpu' : 'cpu');                                  // se o iPhone fechar o app aqui, não insiste sozinho
+    worker = new Worker('./voice-worker.js', { type: 'module', name: gpu ? 'gpu' : 'cpu' });
     worker.onmessage = ({ data }) => {
       if (data.load !== undefined) return onLoad?.(data);
+      if (data.mp3) conf.set('abrindo', '');
       const w = waiting.get(data.id); waiting.delete(data.id);
       data.error ? w?.no(new Error('A narração falhou: ' + data.error)) : w?.ok(data);
     };
@@ -242,7 +245,7 @@ function drawShelf() {
   $('count').textContent = `Partes guardadas: ${recs.length} de ${MAX}`;
   $('recs').replaceChildren(...recs.map(r => {
     const li = document.createElement('li'), go = document.createElement('button'), t = document.createElement('b'), n = document.createElement('span'), x = document.createElement('button');
-    t.textContent = r.list[0].text; n.textContent = isDone(r) ? clock(sum(r.secs)) + (r.pos > 1 ? `, parou em ${clock(r.pos)}` : '') : job?.rec === r ? `Preparando: ${share(r)}%` : `Falta preparar ${100 - share(r)}%`;
+    t.textContent = r.list[0].text; n.dataset.id = r.id; n.textContent = isDone(r) ? clock(sum(r.secs)) + (r.pos > 1 ? `, parou em ${clock(r.pos)}` : '') : job?.rec === r ? `Preparando: ${share(r)}%` : `Falta preparar ${100 - share(r)}%`;
     go.className = 'part'; go.append(t, n); go.onclick = () => open(r);
     x.className = 'quiet'; x.textContent = 'Apagar'; x.ariaLabel = 'Apagar: ' + r.list[0].text.slice(0, 40);
     x.onclick = async () => { if (!armed(x, 'Apagar mesmo?')) return; try { await removeRec(r); say(''); } catch { say('Não consegui apagar. Feche e abra o app e tente de novo.'); } drawShelf(); };
@@ -255,7 +258,7 @@ $('narrate').onclick = async () => {
   const list = pieces(text);
   if (!list.length) { say('Não há texto para narrar.'); return; }
   if (recs.length >= MAX) { home(); say(`Você já tem ${MAX} partes guardadas. Apague uma e toque em “Continuar o texto”.`); return; }
-  const rec = { id: Date.now().toString(36), list, voice: Number(conf.get('voice') || 5), steps: Number(conf.get('steps') || 5), secs: [], pos: 0 };
+  const rec = { id: Date.now().toString(36), src: text, list, voice: Number(conf.get('voice') || 5), steps: conf.get('turbo') === '1' ? 8 : Number(conf.get('steps') || 5), secs: [], pos: 0 };
   recs.push(rec); await keepRec(rec); open(rec);
 };
 
@@ -271,36 +274,48 @@ async function prepare(rec) {
     sessionStorage.setItem('ouvir-livro:nucleos', '1'); location.reload(); return;
   }
   stopJob();
-  const me = job = { rec }; awake();
-  onLoad = d => { me.note = d.first ? `Baixando a voz, só desta vez: ${Math.floor(d.load * 100)}% de 145 MB.` : 'Abrindo a voz.'; $('bar').value = d.load; progress(); };
+  const me = job = { rec, gpu: conf.get('turbo') === '1' }; awake();
+  onLoad = d => { me.alive = Date.now(); me.note = d.mb ? `Baixando a voz, só desta vez: ${Math.floor(d.load * 100)}% de ${d.mb} MB.` : 'Abrindo a voz.'; $('bar').value = d.load; progress(); };
   let spent = 0, made = 0;
   try {
     while (!isDone(rec)) {
       const i = rec.secs.length, p = rec.list[i], t = Date.now();
-      const out = await speak({ text: p.text, pause: p.pause, voice: rec.voice, steps: rec.steps });
+      let out;
+      try {
+        me.alive = Date.now();                                                 // placa gráfica travada não avisa: desiste após 90 s parada
+        const dog = me.gpu && setInterval(() => { if (Date.now() - me.alive > 90000) stopVoice(new Error('o turbo parou de responder')); }, 5000);
+        try { out = await speak({ text: speakable(p.text), pause: p.pause, voice: rec.voice, steps: rec.steps }); }
+        finally { clearInterval(dog); }
+      }
+      catch (e) {
+        if (job !== me || !me.gpu || /baixar/.test(e.message)) throw e;
+        console.warn('turbo', e); conf.set('turbo', ''); stopVoice(e); me.gpu = false; me.off = true; rec.steps = Number(conf.get('steps') || 5); continue;   // volta ao modo normal e segue
+      }
       if (job !== me) return;
       const m = cleanMp3(out.mp3);
       await put(chunkKey(rec.id, i), m.bytes);
       if (job !== me) return;
       rec.secs.push(m.secs); await keepRec(rec); me.note = '';
-      if (i === 0) { $('text').value = ''; await drop('draft').catch(() => {}); }
-      if (made++) { spent += Date.now() - t; me.audio = (me.audio || 0) + m.secs; conf.set('speed', `${Math.round(spent / 1000)} s de preparo para ${Math.round(me.audio)} s de áudio, ${out.cores} núcleo(s)`); }
+      if (job !== me) return;
+      if (i === 0 && $('text').value === rec.src) { $('text').value = ''; await drop('draft').catch(() => {}); }
+      if (made++) { spent += Date.now() - t; me.audio = (me.audio || 0) + m.secs; conf.set('speed', `${Math.round(spent / 1000)} s de preparo para ${Math.round(me.audio)} s de áudio, ${out.how}`); }
       if (cur?.rec === rec) grew(m.bytes);
       progress();
     }
     if (job === me) endJob();
+    if (me.off && !$('listen').hidden) say('O turbo não funcionou neste aparelho. Voltei ao modo normal.');
   } catch (e) {
     if (job !== me) return;
     endJob(); console.error(e);
     const why = e?.name === 'QuotaExceededError' ? 'O iPhone está sem espaço para guardar o áudio.' : e.message || 'O preparo parou.';
-    if (cur?.rec === rec && !rec.secs.length) { await removeRec(rec).catch(() => {}); review($('text').value); }
+    if (cur?.rec === rec && !rec.secs.length) { await removeRec(rec).catch(() => {}); review(rec.src || $('text').value); }
     say(why);
   }
   progress();
 }
 function progress() {
-  if (!$('capture').hidden) { if (!$('recs').querySelector('[data-t]')) drawShelf(); return; }
-  if (!cur) return;
+  if (!$('capture').hidden) { const n = job && $('recs').querySelector(`[data-id="${job.rec.id}"]`); if (n) n.textContent = `Preparando: ${share(job.rec)}%`; else if (!$('recs').querySelector('[data-t]')) drawShelf(); return; }
+  if (!cur || cur.loading) return;
   const r = cur.rec, on = job?.rec === r;
   if (!r.secs.length) { $('busyNote').textContent = job?.note || 'Deixe o app aberto e a tela ligada.'; return; }
   $('gen').hidden = isDone(r); $('more').hidden = isDone(r) || on;
@@ -321,11 +336,16 @@ async function open(rec) {
   conf.set('last', rec.id);
   if (!rec.secs.length) {
     $('busyTitle').textContent = 'Preparando a narração'; $('busyNote').textContent = 'Deixe o app aberto e a tela ligada.'; $('bar').value = 0; show('busy');
-    abort = { abort: async () => { abort = null; await removeRec(rec).catch(() => {}); review($('text').value); } };
+    abort = { abort: async () => { abort = null; await removeRec(rec).catch(() => {}); review(rec.src || $('text').value); } };
     prepare(rec); return;
   }
-  const bufs = await kv('readonly', s => s.getAll(range(rec.id))).catch(() => []);
-  if (cur !== me) return;
+  me.loading = true;                                                           // um trecho pode ficar pronto durante a leitura
+  let bufs = [];
+  for (let i = 0; i < 3 && bufs.length < rec.secs.length; i++) {
+    bufs = await kv('readonly', s => s.getAll(range(rec.id))).catch(() => []);
+    if (cur !== me) return;
+  }
+  me.loading = false;
   if (bufs.length < rec.secs.length) { say('Não consegui abrir o áudio desta parte. Tente de novo.'); cur = null; conf.set('last', ''); drawShelf(); show('capture'); return; }
   me.bufs = bufs.slice(0, rec.secs.length); ready();
   prepare(rec); progress();
@@ -349,6 +369,7 @@ function fill(at, play) {
   if (old) URL.revokeObjectURL(old);
 }
 function grew(bytes) {
+  if (cur.loading) return;                                                     // open() já vai ler este trecho
   cur.bufs.push(bytes);
   if (!cur.n) return ready();
   if (cur.hungry && (isDone(cur.rec) || cur.bufs.length > cur.n + 1)) fill(loaded(), true);
@@ -391,9 +412,10 @@ $('rew').onclick = () => jump(-15);
 $('fwd').onclick = () => jump(15);
 $('seek').oninput = e => { seeking = true; $('now').textContent = clock(e.target.value); };
 $('seek').onchange = e => { seeking = false; go(Number(e.target.value)); keep(); };
-const RATES = [1, 1.15, 1.3, 1.5, 1.75, 2, .85];
-function setRate(r) { audio.defaultPlaybackRate = audio.playbackRate = r; $('rate').textContent = `${String(r).replace('.', ',')}×`; conf.set('rate', String(r)); }
-$('rate').onclick = () => setRate(RATES[(RATES.indexOf(audio.playbackRate) + 1) % RATES.length]);
+const RATES = [.75, .85, .9, 1, 1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.75, 2, 2.5];
+$('rate').append(...RATES.map(r => new Option(`${String(r).replace('.', ',')}×`, r)));
+function setRate(r) { audio.defaultPlaybackRate = audio.playbackRate = r; $('rate').value = r; conf.set('rate', String(r)); }
+$('rate').onchange = () => setRate(Number($('rate').value));
 audio.ontimeupdate = () => { if (swap) return; tick(); if (!audio.paused && Date.now() - saved > 10000) keep(); };
 audio.onplay = audio.onpause = () => {
   const p = audio.paused;
@@ -424,9 +446,13 @@ $('voice').append(...Array.from({ length: 10 }, (_, i) => new Option(`Voz ${i < 
 $('voice').value = conf.get('voice') || '5';
 $('steps').value = conf.get('steps') || '5';
 $('voice').onchange = () => { sample.pause(); conf.set('voice', $('voice').value); };
+// O turbo só aparece onde a placa gráfica aceita o modelo.
+navigator.gpu?.requestAdapter().then(a => { $('turboBox').hidden = !a?.features.has('shader-f16'); }).catch(() => {});
+$('turbo').checked = conf.get('turbo') === '1';
+$('turbo').onchange = () => conf.set('turbo', $('turbo').checked ? '1' : '');
 $('steps').onchange = () => conf.set('steps', $('steps').value);
 $('preview').onclick = () => { audio.pause(); sample.src = `./amostras/${$('voice').value}.mp3`; sample.play().catch(e => { if (e.name !== 'AbortError') $('setMsg').textContent = 'Não consegui tocar a amostra.'; }); };
-$('openSettings').onclick = () => { $('anKey').value = conf.get('anKey'); $('setMsg').textContent = conf.get('speed') && `Último preparo: ${conf.get('speed')}.`; $('settings').showModal(); };
+$('openSettings').onclick = () => { $('turbo').checked = conf.get('turbo') === '1'; $('anKey').value = conf.get('anKey'); $('setMsg').textContent = conf.get('speed') && `Último preparo: ${conf.get('speed')}.`; $('settings').showModal(); };
 $('settings').onclose = () => { sample.pause(); conf.set('anKey', $('anKey').value.trim()); };
 
 // ---------- início ----------
@@ -449,5 +475,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').th
   drop('parts').catch(() => {});
   $('text').value = draft || '';
   const last = recs.find(r => r.id === conf.get('last'));
-  if (last) open(last); else if (draft && recs.length < MAX) review(draft); else home();
+  const crashed = conf.get('abrindo');
+  conf.set('abrindo', ''); if (crashed === 'gpu') conf.set('turbo', '');
+  if (crashed && last) { home(); } else if (last) open(last); else if (draft && recs.length < MAX) review(draft); else home();
+  if (crashed) say(crashed === 'gpu' ? 'O app fechou enquanto abria o turbo, então voltei ao modo normal. Toque na parte para continuar.' : 'O app fechou enquanto abria a voz. Feche outros apps e toque na parte para continuar.');
 }
