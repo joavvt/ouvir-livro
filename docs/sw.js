@@ -1,5 +1,5 @@
 // Deixa o app abrir sem internet. Só guarda arquivos do próprio site, nunca fotos, textos ou áudios.
-const CACHE = 'ouvir-livro-app-2';
+const CACHE = 'ouvir-livro-app-3';
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './style.css', './app.js', './lib.js', './voice-worker.js', './manifest.webmanifest', './icon-192.png']))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('ouvir-livro-') && !x.startsWith('ouvir-livro-voz-') && x !== CACHE).map(x => caches.delete(x)))).then(() => clients.claim())));
 // Estes cabeçalhos liberam o uso de vários núcleos na narração. O GitHub Pages não deixa configurá-los.

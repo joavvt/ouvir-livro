@@ -23,6 +23,26 @@ export function cleanOcr(text) {
   }).filter(p => p && !/^\d{1,4}$/.test(p)).join('\n\n');
 }
 
+// Texto colado (do iPhone, por exemplo) costuma vir com uma quebra por linha impressa e aspas repetidas.
+// Aqui as linhas voltam a ser parágrafos e cada fala fica no seu.
+export function cleanPaste(text) {
+  const t = text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\u00a0\u2000-\u200a\t]/g, ' ').replace(/[\u200b-\u200f\ufeff]/g, '')
+    .replace(/[“”„‟«»″]/g, '"').replace(/[‘’‚‛′´`]/g, "'").replace(/'*"["']*|'{2,}/g, '"');
+  const lines = t.split('\n').map(l => l.replace(/ +/g, ' ').trim());
+  const sizes = lines.filter(Boolean).map(l => l.length).sort((a, b) => a - b), width = sizes[Math.floor(sizes.length * .8)] || 0;
+  const out = []; let gap = false, last = '';
+  for (const l of lines) {
+    if (!l || /^[-–—\s]*\d{1,4}[-–—\s]*$/.test(l)) { gap = true; continue; }    // vazia ou número de página
+    const lower = /^\p{Ll}/u.test(l), ended = /[.!?…:]["')\]]*$/.test(last);
+    const title = /\p{L}/u.test(last) && last.length < 60 && last === last.toUpperCase() || /^cap[ií]tulo\b.{0,40}$/i.test(last);
+    const cut = /\p{L}[-\u00ad]$/u.test(last) && lower;
+    const fresh = !last || !cut && (title || (gap ? !lower || ended : ended && (/^[-–—"]/.test(l) || width > 140 || last.length < width * .8)));
+    if (fresh) out.push(l); else out[out.length - 1] = cut ? out.at(-1).slice(0, -1) + l : out.at(-1) + ' ' + l;
+    last = l; gap = false;
+  }
+  return out.join('\n\n').replace(/\u00ad/g, '');
+}
+
 function splitLong(s, max) {
   if (s.length <= max) return [s];
   const out = [];
@@ -42,10 +62,10 @@ function splitLong(s, max) {
   return out;
 }
 
-// Pedaços curtos para a voz, com a pausa que vem depois de cada um. `par` é o número do parágrafo.
+// Pedaços curtos para a voz (os primeiros ainda menores, para começar a tocar logo), com a pausa que vem depois de cada um. `par` é o número do parágrafo.
 export function pieces(text, max = 300) {
   return text.split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' ').trim()).filter(p => /[\p{L}\p{N}]/u.test(p)).flatMap((p, par) => {
-    const s = splitLong(p, max).filter(x => /[\p{L}\p{N}]/u.test(x));
+    const s = splitLong(p, par ? max : Math.min(max, 140)).filter(x => /[\p{L}\p{N}]/u.test(x));
     return s.map((t, i) => ({ text: t, par, pause: i === s.length - 1 ? .65 : .25 }));
   });
 }

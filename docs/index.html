@@ -29,19 +29,24 @@
     <div id="book" aria-hidden="true"><i></i><i></i></div>
     <div id="intro">
       <h2>O que vamos ouvir hoje?</h2>
-      <p>Fotografe as páginas na ordem, com boa luz e a folha inteira na foto.</p>
+      <p>Para menos erros, abra a foto da página no app Fotos, segure o dedo no texto, copie e cole aqui.</p>
     </div>
     <ol id="pages"></ol>
     <label class="btn" id="addLabel">Adicionar páginas
       <input id="files" type="file" accept="image/*" multiple>
     </label>
     <button id="read" class="btn main" hidden>Ler as páginas</button>
-    <button id="paste" class="quiet">Colar um texto</button>
+    <button id="paste" class="btn">Colar um texto</button>
+    <button id="resume" class="btn main" hidden>Continuar o texto</button>
+    <div id="shelf" hidden>
+      <h3 id="count"></h3>
+      <ul id="recs"></ul>
+    </div>
   </section>
 
   <section id="review" hidden>
     <h2>Confira o texto</h2>
-    <p>Corrija o que quiser antes de narrar. A voz lê exatamente o que está aqui.</p>
+    <p>Corrija o que quiser antes de narrar. Ao colar, o app junta as linhas e arruma as aspas.</p>
     <textarea id="text" aria-label="Texto para narrar" spellcheck="false"></textarea>
     <p id="cost"></p>
     <button id="narrate" class="btn main">Narrar</button>
@@ -51,6 +56,7 @@
   <section id="listen" hidden>
     <div id="script" tabindex="0" aria-label="Texto da narração"></div>
     <div id="player">
+      <div id="gen" hidden><span id="genNote" role="status"></span><button id="more" class="quiet">Continuar</button></div>
       <input id="seek" type="range" min="0" value="0" step="1" aria-label="Posição">
       <div class="times"><span id="now">0:00</span><span id="left">0:00</span></div>
       <div class="keys">
@@ -60,7 +66,8 @@
       </div>
       <div class="foot">
         <button id="rate" class="quiet" aria-label="Velocidade">1×</button>
-        <button id="wipe" class="quiet">Apagar agora</button>
+        <button id="shelfBtn" class="quiet">Partes</button>
+        <button id="wipe" class="quiet">Apagar</button>
       </div>
     </div>
   </section>
@@ -82,7 +89,7 @@
     <select id="voice"></select>
     <button type="button" id="preview" class="btn">Ouvir amostra</button>
     <label for="steps">Qualidade</label>
-    <select id="steps"><option value="8">Melhor</option><option value="5">Mais rápida de preparar</option></select>
+    <select id="steps"><option value="5">Rápida</option><option value="8">Mais caprichada, demora mais</option></select>
     <p id="setMsg" role="status"></p>
     <p>A voz é grátis e funciona no próprio aparelho. Na primeira vez, o app baixa 145 MB: use o Wi-Fi.</p>
     <details>

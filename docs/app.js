@@ -1,4 +1,4 @@
-import { joinPages, cleanOcr, pieces, cleanMp3, clock } from './lib.js';
+import { joinPages, cleanOcr, cleanPaste, pieces, cleanMp3, clock } from './lib.js';
 
 const $ = id => document.getElementById(id);
 const audio = $('audio');
@@ -8,7 +8,7 @@ const conf = {
   get: k => { try { return localStorage.getItem('ouvir-livro:' + k) || ''; } catch { return ''; } },
   set: (k, v) => { try { v ? localStorage.setItem('ouvir-livro:' + k, v) : localStorage.removeItem('ouvir-livro:' + k); } catch {} },
 };
-// Áudio e texto ficam aqui apenas até o fim da escuta, para sobreviver se o iPhone fechar o app.
+// Até 5 partes: `p:<id>` tem o texto e a posição, `c:<id>:<n>` cada trecho de áudio. Ficam até a pessoa apagar.
 const dbp = new Promise((ok, no) => {
   const r = indexedDB.open('ouvir-livro', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('kv');
@@ -25,6 +25,7 @@ async function kv(mode, fn) {
 }
 const load = k => kv('readonly', s => s.get(k)).catch(() => undefined);
 const save = (k, v) => kv('readwrite', s => s.put(v, k)).catch(() => {});
+const put = (k, v) => kv('readwrite', s => s.put(v, k));
 const drop = k => kv('readwrite', s => s.delete(k));
 
 // ---------- telas ----------
@@ -57,7 +58,7 @@ async function pool(items, n, fn) {
 }
 
 // ---------- fotos ----------
-let pages = [];
+let pages = [], recs = [];
 async function shrink(file) {
   const url = URL.createObjectURL(file);
   try {
@@ -81,7 +82,9 @@ $('files').onchange = async e => {
   if (bad) say(`Não consegui abrir ${bad} foto(s). Tente fotografar de novo.`);
 };
 function drawPages() {
-  $('book').hidden = $('intro').hidden = $('paste').hidden = $('read').hidden = pages.length > 0;
+  $('intro').hidden = $('paste').hidden = $('shelf').hidden = pages.length > 0;
+  $('book').hidden = pages.length > 0 || recs.length > 0;
+  $('shelf').hidden ||= !recs.length; $('resume').hidden = pages.length > 0 || !$('text').value.trim(); $('paste').hidden ||= !$('resume').hidden;
   $('read').hidden = !pages.length;
   $('pages').replaceChildren(...pages.map((p, i) => {
     const li = document.createElement('li'), img = new Image(), n = document.createElement('span'), row = document.createElement('div');
@@ -185,9 +188,15 @@ function count() {
 let typing;
 $('text').oninput = () => { count(); clearTimeout(typing); typing = setTimeout(() => save('draft', $('text').value), 400); };
 $('paste').onclick = () => { say(''); review(''); $('text').focus(); };
+$('resume').onclick = () => { say(''); review($('text').value); };
+$('text').addEventListener('paste', e => {
+  const t = e.clipboardData?.getData('text/plain'); if (!t) return;
+  e.preventDefault();
+  const x = $('text'); x.setRangeText(cleanPaste(t), x.selectionStart, x.selectionEnd, 'end'); x.oninput();
+});
 $('back').onclick = async () => {
   if ($('text').value.trim() && !armed($('back'), 'Toque de novo para descartar')) return;
-  clearTimeout(typing); $('text').value = ''; await forget(); say(''); show('capture');
+  clearTimeout(typing); $('text').value = ''; await drop('draft').catch(() => {}); say(''); home();
 };
 function armed(btn, ask) {                                                     // confirmação em dois toques
   if (btn.dataset.t) { btn.textContent = btn.dataset.t; delete btn.dataset.t; return true; }
@@ -206,95 +215,186 @@ function speak(job) {
     worker.onmessage = ({ data }) => {
       if (data.load !== undefined) return onLoad?.(data);
       const w = waiting.get(data.id); waiting.delete(data.id);
-      data.error ? w?.no(new Error('A narração falhou: ' + data.error)) : w?.ok(data.mp3);
+      data.error ? w?.no(new Error('A narração falhou: ' + data.error)) : w?.ok(data);
     };
     worker.onerror = () => stopVoice(new Error('A voz não abriu neste aparelho. Feche outros apps e tente de novo.'));
   }
   return new Promise((ok, no) => { const id = ++seq; waiting.set(id, { ok, no }); worker.postMessage({ ...job, id }); });
 }
+// ---------- partes guardadas ----------
+const MAX = 5;
+const isDone = r => r.secs.length === r.list.length;
+const sum = a => a.reduce((x, y) => x + y, 0);
+const share = r => Math.floor(100 * sum(r.list.slice(0, r.secs.length).map(p => p.text.length)) / sum(r.list.map(p => p.text.length)));
+const keepRec = r => recs.includes(r) ? save('p:' + r.id, r) : null;
+const range = id => IDBKeyRange.bound(`c:${id}:`, `c:${id};`);
+const chunkKey = (id, i) => `c:${id}:${String(i).padStart(5, '0')}`;
+async function removeRec(r) {
+  if (job?.rec === r) stopJob();
+  if (cur?.rec === r) closePlayer();
+  recs = recs.filter(x => x !== r);
+  if (conf.get('last') === r.id) conf.set('last', '');
+  await kv('readwrite', s => { s.delete(range(r.id)); return s.delete('p:' + r.id); });
+}
+function home() { closePlayer(); conf.set('last', ''); drawShelf(); show('capture'); }
+function drawShelf() {
+  drawPages();
+  $('count').textContent = `Partes guardadas: ${recs.length} de ${MAX}`;
+  $('recs').replaceChildren(...recs.map(r => {
+    const li = document.createElement('li'), go = document.createElement('button'), t = document.createElement('b'), n = document.createElement('span'), x = document.createElement('button');
+    t.textContent = r.list[0].text; n.textContent = isDone(r) ? clock(sum(r.secs)) + (r.pos > 1 ? `, parou em ${clock(r.pos)}` : '') : job?.rec === r ? `Preparando: ${share(r)}%` : `Falta preparar ${100 - share(r)}%`;
+    go.className = 'part'; go.append(t, n); go.onclick = () => open(r);
+    x.className = 'quiet'; x.textContent = 'Apagar'; x.ariaLabel = 'Apagar: ' + r.list[0].text.slice(0, 40);
+    x.onclick = async () => { if (!armed(x, 'Apagar mesmo?')) return; try { await removeRec(r); say(''); } catch { say('Não consegui apagar. Feche e abra o app e tente de novo.'); } drawShelf(); };
+    li.append(go, x); return li;
+  }));
+}
 $('narrate').onclick = async () => {
-  const text = $('text').value.trim();
-  clearTimeout(typing); await save('draft', text);
-  const voice = Number(conf.get('voice') || 5), steps = Number(conf.get('steps') || 8);
+  clearTimeout(typing);
+  const text = cleanPaste($('text').value); $('text').value = text; await save('draft', text);
   const list = pieces(text);
   if (!list.length) { say('Não há texto para narrar.'); return; }
-  // Trechos prontos ficam guardados: se algo interromper, continua de onde parou.
-  const old = await load('parts') || {};
-  const id = p => `${voice}|${steps}|${p.pause}|${p.text}`;
-  const parts = Object.fromEntries(list.filter(p => old[id(p)]).map(p => [id(p), old[id(p)]]));
-  try {
-    await busy('Preparando a narração', 'Deixe o app aberto e a tela ligada.', async signal => {
-      signal.addEventListener('abort', () => stopVoice(signal.reason), { once: true });
-      onLoad = d => { $('bar').value = d.load; $('busyNote').textContent = d.first ? `Baixando a voz, só desta vez: ${Math.floor(d.load * 100)}% de 145 MB.` : 'Abrindo a voz.'; };
-      const size = list.reduce((n, p) => n + p.text.length, 0);
-      let done = 0, fresh = 0, t0 = 0, kept = Date.now();
-      for (const p of list) {
-        signal.throwIfAborted();
-        if (!parts[id(p)]) {
-          const began = Date.now();
-          parts[id(p)] = cleanMp3(await speak({ text: p.text, pause: p.pause, voice, steps }));
-          if (t0) fresh += p.text.length; else t0 = Date.now();                // o primeiro inclui abrir a voz, não entra na conta
-          if (Date.now() - kept > 15000 || began === kept) { await save('parts', parts); kept = Date.now(); }
-        }
-        done += p.text.length; $('bar').value = done / size;
-        const left = fresh ? (Date.now() - t0) / fresh * (size - done) / 60000 : 0;
-        $('busyNote').textContent = 'Deixe o app aberto e a tela ligada.' + (fresh ? left < 1 ? ' Falta menos de 1 min.' : ` Faltam cerca de ${Math.ceil(left)} min.` : '');
-      }
-    });
-    const made = list.map(p => parts[id(p)]), pars = [];
-    list.forEach((p, i) => { const q = pars[p.par] ??= { text: '', secs: 0 }; q.text += (q.text && ' ') + p.text; q.secs += made[i].secs; });
-    const rec = { blob: new Blob(made.map(p => p.bytes), { type: 'audio/mpeg' }), pars, pos: 0 };
-    await save('audio', rec);
-    await drop('parts').catch(() => {}); await drop('draft').catch(() => {});
-    $('text').value = '';
-    open(rec);
-  } catch (e) { await save('parts', parts); fail(e, 'review'); }
-  finally { onLoad = null; stopVoice(new Error('fim')); }                       // devolve a memória ao iPhone
+  if (recs.length >= MAX) { home(); say(`Você já tem ${MAX} partes guardadas. Apague uma e toque em “Continuar o texto”.`); return; }
+  const rec = { id: Date.now().toString(36), list, voice: Number(conf.get('voice') || 5), steps: Number(conf.get('steps') || 5), secs: [], pos: 0 };
+  recs.push(rec); await keepRec(rec); open(rec);
 };
 
-// ---------- escuta ----------
-let cur = null, marks = [], src = '';
-function open(rec) {
-  cur = rec; marks = [];
-  let t = 0; const nodes = rec.pars.map(p => {
-    const el = document.createElement('p'); el.textContent = p.text;
-    marks.push({ at: t, el }); t += p.secs; return el;
-  });
-  $('script').replaceChildren(...nodes);
-  if (src) URL.revokeObjectURL(src);
-  audio.src = src = URL.createObjectURL(rec.blob);
-  audio.addEventListener('loadedmetadata', () => { if (rec.pos) audio.currentTime = rec.pos; tick(); }, { once: true });
-  audio.load(); setRate(Number(conf.get('rate')) || 1);
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
-    title: rec.pars[0].text.slice(0, 60), artist: 'Ouvir livro', artwork: [{ src: new URL('./icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }] });
-  say(''); show('listen'); tick();
+// ---------- preparo, um trecho por vez; dá para ouvir enquanto isso ----------
+let job = null;
+const awake = async () => { if (job && !document.hidden && !wake) try { wake = await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } catch {} };
+function endJob() { job = null; onLoad = null; stopVoice(new DOMException('fim', 'AbortError')); wake?.release().catch(() => {}); wake = null; }
+const stopJob = () => { if (job) endJob(); };
+async function prepare(rec) {
+  if (isDone(rec) || job?.rec === rec) return;
+  // Sem isto a narração usaria um núcleo só; o sw.js libera os outros ao recarregar.
+  if (!crossOriginIsolated && navigator.serviceWorker?.controller && !sessionStorage.getItem('ouvir-livro:nucleos')) {
+    sessionStorage.setItem('ouvir-livro:nucleos', '1'); location.reload(); return;
+  }
+  stopJob();
+  const me = job = { rec }; awake();
+  onLoad = d => { me.note = d.first ? `Baixando a voz, só desta vez: ${Math.floor(d.load * 100)}% de 145 MB.` : 'Abrindo a voz.'; $('bar').value = d.load; progress(); };
+  let spent = 0, made = 0;
+  try {
+    while (!isDone(rec)) {
+      const i = rec.secs.length, p = rec.list[i], t = Date.now();
+      const out = await speak({ text: p.text, pause: p.pause, voice: rec.voice, steps: rec.steps });
+      if (job !== me) return;
+      const m = cleanMp3(out.mp3);
+      await put(chunkKey(rec.id, i), m.bytes);
+      if (job !== me) return;
+      rec.secs.push(m.secs); await keepRec(rec); me.note = '';
+      if (i === 0) { $('text').value = ''; await drop('draft').catch(() => {}); }
+      if (made++) { spent += Date.now() - t; me.audio = (me.audio || 0) + m.secs; conf.set('speed', `${Math.round(spent / 1000)} s de preparo para ${Math.round(me.audio)} s de áudio, ${out.cores} núcleo(s)`); }
+      if (cur?.rec === rec) grew(m.bytes);
+      progress();
+    }
+    if (job === me) endJob();
+  } catch (e) {
+    if (job !== me) return;
+    endJob(); console.error(e);
+    const why = e?.name === 'QuotaExceededError' ? 'O iPhone está sem espaço para guardar o áudio.' : e.message || 'O preparo parou.';
+    if (cur?.rec === rec && !rec.secs.length) { await removeRec(rec).catch(() => {}); review($('text').value); }
+    say(why);
+  }
+  progress();
 }
-const total = () => Number.isFinite(audio.duration) ? audio.duration : cur.pars.reduce((a, p) => a + p.secs, 0);
-function tick() {
+function progress() {
+  if (!$('capture').hidden) { if (!$('recs').querySelector('[data-t]')) drawShelf(); return; }
   if (!cur) return;
-  const d = total(), t = audio.currentTime;
+  const r = cur.rec, on = job?.rec === r;
+  if (!r.secs.length) { $('busyNote').textContent = job?.note || 'Deixe o app aberto e a tela ligada.'; return; }
+  $('gen').hidden = isDone(r); $('more').hidden = isDone(r) || on;
+  $('genNote').textContent = on ? (cur.hungry ? 'Preparando o próximo trecho. ' : '') + (job.note || `Preparado: ${share(r)}%. Pode ir ouvindo com o app aberto.`) : `Falta preparar ${100 - share(r)}%.`;
+  tick();
+}
+$('more').onclick = () => { say(''); prepare(cur.rec); progress(); };
+
+// ---------- escuta ----------
+// O áudio cresce enquanto é preparado: ao fim do que já foi carregado, troca por um arquivo maior e segue do mesmo ponto.
+let cur = null, src = '', swap = null;
+const total = () => sum(cur.rec.secs);
+const loaded = () => sum(cur.rec.secs.slice(0, cur.n));
+const where = () => swap ? swap.at : cur.n ? audio.currentTime : cur.rec.pos;
+async function open(rec) {
+  closePlayer(); say('');
+  const me = cur = { rec, bufs: [], n: 0, marks: [], hungry: false };
+  conf.set('last', rec.id);
+  if (!rec.secs.length) {
+    $('busyTitle').textContent = 'Preparando a narração'; $('busyNote').textContent = 'Deixe o app aberto e a tela ligada.'; $('bar').value = 0; show('busy');
+    abort = { abort: async () => { abort = null; await removeRec(rec).catch(() => {}); review($('text').value); } };
+    prepare(rec); return;
+  }
+  const bufs = await kv('readonly', s => s.getAll(range(rec.id))).catch(() => []);
+  if (cur !== me) return;
+  if (bufs.length < rec.secs.length) { say('Não consegui abrir o áudio desta parte. Tente de novo.'); cur = null; conf.set('last', ''); drawShelf(); show('capture'); return; }
+  me.bufs = bufs.slice(0, rec.secs.length); ready();
+  prepare(rec); progress();
+}
+function ready() {
+  abort = null; const r = cur.rec, pars = [];
+  r.list.forEach((p, i) => { const q = pars[p.par] ??= { text: '', i }; q.text += (q.text && ' ') + p.text; });
+  cur.marks = pars.map(p => { const el = document.createElement('p'); el.textContent = p.text; return { i: p.i, el }; });
+  $('script').replaceChildren(...cur.marks.map(m => m.el)); $('script').scrollTop = 0;
+  audio.defaultPlaybackRate = Number(conf.get('rate')) || 1;
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
+    title: r.list[0].text.slice(0, 60), artist: 'Ouvir livro', artwork: [{ src: new URL('./icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }] });
+  show('listen'); fill(r.pos, false); setRate(audio.defaultPlaybackRate);
+}
+function fill(at, play) {
+  const old = src, me = swap = { at };
+  cur.hungry = false; cur.n = cur.bufs.length;
+  audio.src = src = URL.createObjectURL(new Blob(cur.bufs, { type: 'audio/mpeg' }));
+  audio.addEventListener('loadedmetadata', () => { if (swap !== me) return; if (at) audio.currentTime = at; swap = null; tick(); }, { once: true });
+  audio.load(); if (play) start();
+  if (old) URL.revokeObjectURL(old);
+}
+function grew(bytes) {
+  cur.bufs.push(bytes);
+  if (!cur.n) return ready();
+  if (cur.hungry && (isDone(cur.rec) || cur.bufs.length > cur.n + 1)) fill(loaded(), true);
+}
+function closePlayer() {
+  if (cur && cur.n) { cur.rec.pos = where(); keepRec(cur.rec); }
+  cur = swap = abort = null; audio.pause(); audio.removeAttribute('src'); audio.load();
+  if (src) { URL.revokeObjectURL(src); src = ''; }
+  $('script').replaceChildren();
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+}
+function tick() {
+  if (!cur?.n) return;
+  const d = total(), t = where();
   $('seek').max = Math.floor(d); if (!seeking) $('seek').value = t;
   $('seek').ariaValueText = `${clock(t)} de ${clock(d)}`;
-  $('now').textContent = clock(t); $('left').textContent = '−' + clock(d - t);
-  const m = marks.findLast(x => x.at <= t + .2) || marks[0];
+  $('now').textContent = clock(t); $('left').textContent = '−' + clock(d - t) + (isDone(cur.rec) ? '' : ' até agora');
+  let at = 0, i = 0; while (i < cur.rec.secs.length - 1 && at + cur.rec.secs[i] <= t + .2) at += cur.rec.secs[i++];
+  const m = cur.marks.findLast(x => x.i <= i) || cur.marks[0];
   if (m && !m.el.classList.contains('on')) {
-    marks.forEach(x => x.el.classList.toggle('on', x === m));
+    cur.marks.forEach(x => x.el.classList.toggle('on', x === m));
     $('script').scrollTo({ top: m.el.offsetTop - 40, behavior: 'smooth' });
   }
 }
 let seeking = false, saved = 0;
-const jump = d => { audio.currentTime = Math.min(Math.max(0, audio.currentTime + d), Math.max(0, total() - 1)); };
-const keep = () => { if (cur) { cur.pos = audio.currentTime; save('audio', cur); saved = Date.now(); } };
-const start = () => audio.play().catch(e => { if (e.name !== 'AbortError') say('Não consegui tocar o áudio. Toque de novo.'); });
-$('play').onclick = () => audio.paused ? start() : audio.pause();
+function go(t) {
+  if (!cur?.n) return;
+  t = Math.min(Math.max(0, t), Math.max(0, total() - 1));
+  if (t < loaded() - .3 && !swap) audio.currentTime = t; else fill(t, !audio.paused || cur.hungry);
+}
+const jump = d => go(where() + d);
+const keep = () => { if (cur?.n && !swap) { cur.rec.pos = audio.currentTime; keepRec(cur.rec); saved = Date.now(); } };
+const start = () => audio.play().catch(e => { if (e.name !== 'AbortError') say('Toque em play para continuar.'); });
+const play = () => {
+  if (!cur?.n) return;
+  say(''); if (cur.bufs.length > cur.n) fill(where(), true); else start();
+};
+$('play').onclick = () => audio.paused ? play() : audio.pause();
 $('rew').onclick = () => jump(-15);
 $('fwd').onclick = () => jump(15);
 $('seek').oninput = e => { seeking = true; $('now').textContent = clock(e.target.value); };
-$('seek').onchange = e => { seeking = false; audio.currentTime = Math.min(e.target.value, total() - 1); keep(); };
+$('seek').onchange = e => { seeking = false; go(Number(e.target.value)); keep(); };
 const RATES = [1, 1.15, 1.3, 1.5, 1.75, 2, .85];
 function setRate(r) { audio.defaultPlaybackRate = audio.playbackRate = r; $('rate').textContent = `${String(r).replace('.', ',')}×`; conf.set('rate', String(r)); }
 $('rate').onclick = () => setRate(RATES[(RATES.indexOf(audio.playbackRate) + 1) % RATES.length]);
-audio.ontimeupdate = () => { tick(); if (!audio.paused && Date.now() - saved > 10000) keep(); };
+audio.ontimeupdate = () => { if (swap) return; tick(); if (!audio.paused && Date.now() - saved > 10000) keep(); };
 audio.onplay = audio.onpause = () => {
   const p = audio.paused;
   $('playIcon').setAttribute('d', p ? 'M7 4l13 8-13 8z' : 'M6 4h4v16H6zM14 4h4v16h-4z');
@@ -302,33 +402,31 @@ audio.onplay = audio.onpause = () => {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = p ? 'paused' : 'playing';
   if (p && !audio.ended) keep();
 };
-audio.onended = () => finish('Fim. O texto e o áudio foram apagados deste aparelho.');
-if ('mediaSession' in navigator) for (const [a, fn] of [['play', start], ['pause', () => audio.pause()],
-  ['seekbackward', () => jump(-15)], ['seekforward', () => jump(15)], ['seekto', d => { audio.currentTime = d.seekTime; }]])
+audio.onended = () => {
+  if (!cur) return;
+  if (cur.bufs.length > cur.n) return fill(loaded(), true);
+  if (!isDone(cur.rec)) { cur.rec.pos = loaded(); keepRec(cur.rec); cur.hungry = true; prepare(cur.rec); return progress(); }
+  fill(0, false); cur.rec.pos = 0; keepRec(cur.rec); say('Fim desta parte. Ela continua guardada até você apagar.');
+};
+if ('mediaSession' in navigator) for (const [a, fn] of [['play', play], ['pause', () => audio.pause()],
+  ['seekbackward', () => jump(-15)], ['seekforward', () => jump(15)], ['seekto', d => go(d.seekTime)]])
   try { navigator.mediaSession.setActionHandler(a, fn); } catch {}
-document.addEventListener('visibilitychange', () => { if (document.hidden && cur && !audio.ended) keep(); });
-
-// ---------- apagar ----------
-$('wipe').onclick = () => { if (armed($('wipe'), 'Toque de novo para apagar')) finish('Texto e áudio apagados deste aparelho.'); };
-const forget = () => Promise.all(['draft', 'parts', 'audio'].map(drop));
-async function finish(done) {
-  cur = null; audio.pause(); audio.removeAttribute('src'); audio.load();
-  if (src) { URL.revokeObjectURL(src); src = ''; }
-  $('script').replaceChildren(); marks = [];
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
-  show('capture');
-  try { await forget(); } catch { say('Não consegui apagar o áudio deste aparelho. Feche e abra o app e toque em “Apagar agora”.'); return; }
-  say(done);
-}
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!audio.ended) keep(); } else awake(); });
+$('shelfBtn').onclick = () => { say(''); home(); };
+$('wipe').onclick = async () => {
+  if (!armed($('wipe'), 'Apagar mesmo?')) return;
+  try { await removeRec(cur.rec); say('Parte apagada deste aparelho.'); } catch { say('Não consegui apagar. Feche e abra o app e tente de novo.'); }
+  home();
+};
 // ---------- ajustes ----------
 const sample = new Audio();
 $('voice').append(...Array.from({ length: 10 }, (_, i) => new Option(`Voz ${i < 5 ? 'feminina' : 'masculina'} ${i % 5 + 1}`, i)));
 $('voice').value = conf.get('voice') || '5';
-$('steps').value = conf.get('steps') || '8';
+$('steps').value = conf.get('steps') || '5';
 $('voice').onchange = () => { sample.pause(); conf.set('voice', $('voice').value); };
 $('steps').onchange = () => conf.set('steps', $('steps').value);
 $('preview').onclick = () => { audio.pause(); sample.src = `./amostras/${$('voice').value}.mp3`; sample.play().catch(e => { if (e.name !== 'AbortError') $('setMsg').textContent = 'Não consegui tocar a amostra.'; }); };
-$('openSettings').onclick = () => { $('anKey').value = conf.get('anKey'); $('setMsg').textContent = ''; $('settings').showModal(); };
+$('openSettings').onclick = () => { $('anKey').value = conf.get('anKey'); $('setMsg').textContent = conf.get('speed') && `Último preparo: ${conf.get('speed')}.`; $('settings').showModal(); };
 $('settings').onclose = () => { sample.pause(); conf.set('anKey', $('anKey').value.trim()); };
 
 // ---------- início ----------
@@ -340,7 +438,16 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').th
   if (!$('capture').hidden && !pages.length && !$('settings').open) location.reload();
 }).catch(() => {});
 {
-  const [rec, draft] = await Promise.all([load('audio'), load('draft')]);
-  if (rec) open(rec);
-  else if (draft) review(draft);
+  const [all, draft, old] = await Promise.all([kv('readonly', s => s.getAll(IDBKeyRange.bound('p:', 'p;'))).catch(() => []), load('draft'), load('audio')]);
+  recs = all.sort((a, b) => a.id < b.id ? -1 : 1);
+  if (old?.blob && old.pars) try {                                             // áudio feito na versão anterior
+    const r = { id: Date.now().toString(36), list: old.pars.map((p, par) => ({ text: p.text, par, pause: 0 })), voice: 5, steps: 5, secs: old.pars.map(p => p.secs), pos: old.pos || 0 };
+    const bytes = new Uint8Array(await old.blob.arrayBuffer());
+    for (let i = 0; i < r.list.length; i++) await put(chunkKey(r.id, i), i ? new Uint8Array() : bytes);
+    await put('p:' + r.id, r); recs.push(r); await drop('audio');
+  } catch (e) { console.error(e); }
+  drop('parts').catch(() => {});
+  $('text').value = draft || '';
+  const last = recs.find(r => r.id === conf.get('last'));
+  if (last) open(last); else if (draft && recs.length < MAX) review(draft); else home();
 }

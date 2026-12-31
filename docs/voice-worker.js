@@ -65,6 +65,6 @@ async function speak({ text, voice, steps, pause }) {
 }
 let chain = Promise.resolve();
 onmessage = ({ data }) => { chain = chain.then(async () => {
-  try { const b = await speak(data); postMessage({ id: data.id, mp3: b.buffer }, [b.buffer]); }
+  try { const b = await speak(data); postMessage({ id: data.id, mp3: b.buffer, cores: ort.env.wasm.numThreads }, [b.buffer]); }
   catch (e) { postMessage({ id: data.id, error: e?.message || String(e) }); }
 }); };

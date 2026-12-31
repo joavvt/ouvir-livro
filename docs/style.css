@@ -63,3 +63,13 @@ dialog p{font-size:15px}dialog a{color:var(--ink)}summary{min-height:44px;paddin
 dialog input,dialog select{width:100%;min-height:50px;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--ground);font-size:16px}
 #setMsg:empty{display:none}#setMsg{color:var(--ink)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+
+/* partes guardadas */
+#shelf{margin-top:10px}h3{font-size:17px;margin:0 0 4px}
+#recs{list-style:none;margin:0;padding:0}
+#recs li{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line)}
+.part{flex:1;display:grid;gap:2px;min-height:64px;padding:10px 0;border:0;background:none;text-align:left}
+.part b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.part span,#gen{color:var(--soft);font-size:15px}
+#recs .quiet{flex:none}
+#gen{display:flex;align-items:center;justify-content:space-between;gap:10px}
